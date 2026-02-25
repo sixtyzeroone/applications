@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+# =============================================================
+# LeakOS Tool Installer - With External Config
+# =============================================================
+
+set -euo pipefail
+
+# Konfigurasi Folder
+INSTALL_DIR="${HOME}/tools"
+DESKTOP_DIR="${HOME}/.local/share/applications/leakos"
+GO_BIN_PATH="$(go env GOPATH)/bin"
+CONFIG_FILE="$(dirname "$0")/tools.conf"  # Cari di direktori yang sama dengan script
+
+# Pastikan folder dibuat
+mkdir -p "$INSTALL_DIR"
+mkdir -p "$DESKTOP_DIR"
+
+RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[1;33m' BLUE='\033[0;34m' NC='\033[0m'
+
+# ────────────────────────────────────────────────
+# Load Konfigurasi Tools
+# ────────────────────────────────────────────────
+declare -A TOOL_REPO TOOL_TYPE TOOL_EXTRA TOOL_DESC TOOL_CAT
+declare -A TOOLS_BY_CATEGORY
+
+load_tools_config() {
+    local config_file="$1"
+    
+    if [[ ! -f "$config_file" ]]; then
+        echo -e "${RED}[ERROR] File konfigurasi $config_file tidak ditemukan!${NC}"
+        exit 1
+    fi
+    
+    log "Loading tools from $config_file..."
+    
+    while IFS=: read -r name tipe repo extra desc cat; do
+        # Skip baris kosong atau komentar
+        [[ -z "$name" || "$name" =~ ^#.*$ ]] && continue
+        
+        # Trim whitespace
+        name=$(echo "$name" | xargs)
+        tipe=$(echo "$tipe" | xargs)
+        repo=$(echo "$repo" | xargs)
+        extra=$(echo "$extra" | xargs)
+        desc=$(echo "$desc" | xargs)
+        cat=$(echo "$cat" | xargs)
+        
+        # Simpan ke associative arrays
+        TOOL_REPO["$name"]="$repo"
+        TOOL_TYPE["$name"]="$tipe"
+        TOOL_EXTRA["$name"]="$extra"
+        TOOL_DESC["$name"]="$desc"
+        TOOL_CAT["$name"]="$cat"
+        
+        # Group by category
+        if [[ -n "$cat" ]]; then
+            TOOLS_BY_CATEGORY["$cat"]+="$name "
+        fi
+        
+    done < "$config_file"
+    
+    log "Loaded ${#TOOL_REPO[@]} tools"
+}
+
+# ────────────────────────────────────────────────
+# Mapping kategori ke nomor menu (dari SUBMENUS)
+# ────────────────────────────────────────────────
+declare -A CATEGORY_TO_NUMBER
+CATEGORY_TO_NUMBER=(
+    ["intelligent"]="1"
+    ["vuln"]="2"
+    ["web"]="3"
+    ["database"]="4"
+    ["password"]="5"
+    ["drone"]="6"
+    ["privesc"]="7"
+    ["mitm"]="8"
+    ["dos"]="9"
+    ["social"]="10"
+    ["crypto"]="11"
+    ["lateral"]="12"
+    ["maintain"]="13"
+    ["mobile"]="14"
+    ["c2"]="15"
+    ["ad"]="16"
+    ["evasion"]="17"
+    ["payload"]="18"
+    ["network"]="19"
+    ["wordlist"]="20"
+)
+
+# ────────────────────────────────────────────────
+# Fungsi Banner (sama seperti sebelumnya)
+# ────────────────────────────────────────────────
+print_center() {
+    local text="$1"
+    local width=$(tput cols)
+    local len=${#text}
+    local padding=$(( (width - len) / 2 ))
+    [[ $padding -lt 0 ]] && padding=0
+    printf "%${padding}s%s\n" "" "$text"
+}
+
+show_banner() {
+    clear
+    local width=$(tput cols)
+    echo -e "${BLUE}"
+    printf '%.0s─' $(seq 1 "$width"); echo ""
+    print_center "  _                _     T   ____   ____  "
+    print_center " | |    ___   __ _| | __/ \ / ___| / ___| "
+    print_center " | |   / _ \ / _\` | |/ / _ \ \___ \ \___ \ "
+    print_center " | |__|  __/| (_| |   < (_) | ___) | ___) |"
+    print_center " |_____\___| \__,_|_|\_\___/ |____/ |____/ "
+    print_center "       [ LEAKOS - TOOL INSTALLER ]          "
+    printf '%.0s─' $(seq 1 "$width"); echo ""
+    echo -e "${NC}"
+}
+
+log()  { echo -e "${GREEN}[+] $1${NC}"; }
+warn() { echo -e "${YELLOW}[!] $1${NC}"; }
+
+something_installed=false
+
+# ────────────────────────────────────────────────
+# Tools & Submenu (dari config)
+# ────────────────────────────────────────────────
+declare -A SUBMENUS
+SUBMENUS=(
+    ["1"]="Intelligent Gathering"
+    ["2"]="Vulnerability Analysis"
+    ["3"]="Web Applications"
+    ["4"]="Database Attacks"
+    ["5"]="Password Attack"
+    ["6"]="Drone Exploitation"
+    ["7"]="Privilege Escalation"
+    ["8"]="Man in The Middle"
+    ["9"]="Stress Testing & DoS"
+    ["10"]="Social Engineering"
+    ["11"]="Cryptography"
+    ["12"]="Lateral Movement"
+    ["13"]="Maintaining Access"
+    ["14"]="Mobile Security"
+    ["15"]="C2 Framework"
+    ["16"]="Active Directory"
+    ["17"]="Evasion & Obfuscation"
+    ["18"]="Payloads & Shells"
+    ["19"]="Network Analysis"
+    ["20"]="Wordlists & Payloads"
+)
+
+# ────────────────────────────────────────────────
+# Fungsi Install Tool
+# ────────────────────────────────────────────────
+install_tool() {
+    local name="$1"
+    local repo="${TOOL_REPO[$name]:-}"
+    local tipe="${TOOL_TYPE[$name]:-}"
+    local extra="${TOOL_EXTRA[$name]:-}"
+    local desc="${TOOL_DESC[$name]:-}"
+    local cat="${TOOL_CAT[$name]:-}"
+    local exec_cmd=""
+
+    [[ -z "$repo" ]] && { warn "Tool $name tidak dikenal!"; return 1; }
+
+    log "Menginstall $name - $desc..."
+    cd "$INSTALL_DIR"
+
+    case "$tipe" in
+        go)
+            go install "github.com/$repo@latest"
+            local bin_name=$(basename "$repo")
+            if [[ -f "$GO_BIN_PATH/$bin_name" ]]; then
+                ln -sf "$GO_BIN_PATH/$bin_name" "$INSTALL_DIR/$bin_name"
+                exec_cmd="$INSTALL_DIR/$bin_name"
+            fi
+            ;;
+        git-python)
+            if [[ ! -d "$name" ]]; then
+                git clone "https://github.com/$repo" "$name"
+            fi
+            cd "$name"
+            if [[ -f requirements.txt ]]; then
+                pip3 install --user -r requirements.txt
+            elif [[ -f setup.py || -f pyproject.toml ]]; then
+                pip3 install --user .
+            fi
+            # Cari file python utama
+            local py_file=$(ls *.py 2>/dev/null | head -n 1)
+            if [[ -n "$py_file" ]]; then
+                ln -sf "$INSTALL_DIR/$name/$py_file" "$INSTALL_DIR/$name.py"
+            fi
+            exec_cmd="$INSTALL_DIR/$name"
+            ;;
+        git)
+            if [[ ! -d "$name" ]]; then
+                git clone "https://github.com/$repo" "$name"
+            fi
+            cd "$name"
+            if [[ -n "$extra" ]]; then
+                eval "$extra" 2>/dev/null || true
+            fi
+            exec_cmd="$INSTALL_DIR/$name"
+            ;;
+        apt)
+            sudo apt update && sudo apt install -y "$name"
+            exec_cmd=$(which "$name" 2>/dev/null || echo "/usr/bin/$name")
+            ;;
+        pip)
+            pip3 install --user "$name"
+            exec_cmd=$(which "$name" 2>/dev/null || echo "$HOME/.local/bin/$name")
+            ;;
+        *)
+            warn "Tipe instalasi $tipe tidak dikenal untuk $name"
+            return 1
+            ;;
+    esac
+
+    # Jalankan extra command jika ada (dan belum dijalankan)
+    if [[ -n "$extra" && "$tipe" != "git" ]]; then
+        eval "$extra" 2>/dev/null || true
+    fi
+
+    # Dapatkan nomor kategori untuk menu
+    local cat_num="${CATEGORY_TO_NUMBER[$cat]:-}"
+    local cat_menu="Network;Security;"
+    
+    if [[ -n "$cat_num" ]]; then
+        cat_menu="LEAKOS-${cat};"
+    fi
+
+    # Buat Shortcut Menu
+    cat > "$DESKTOP_DIR/${name}.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=$desc
+Exec=bash -c "$exec_cmd; exec bash"
+Icon=utilities-terminal
+Terminal=true
+Categories=$cat_menu
+EOF
+
+    something_installed=true
+    log "✓ Tool '$name' berhasil diproses di ~/tools"
+}
+
+show_submenu_tools() {
+    local num="$1"
+    local sname="${SUBMENUS[$num]}"
+    
+    # Cari kategori berdasarkan nomor menu
+    local category=""
+    for cat in "${!CATEGORY_TO_NUMBER[@]}"; do
+        if [[ "${CATEGORY_TO_NUMBER[$cat]}" == "$num" ]]; then
+            category="$cat"
+            break
+        fi
+    done
+    
+    if [[ -z "$category" ]]; then
+        warn "Kategori tidak ditemukan untuk nomor $num"
+        return
+    fi
+    
+    while true; do
+        show_banner
+        print_center "CATEGORY: $sname"
+        echo ""
+        
+        # Ambil tools berdasarkan kategori
+        local tools=(${TOOLS_BY_CATEGORY[$category]:-})
+        
+        if [[ ${#tools[@]} -eq 0 ]]; then
+            echo "  Belum ada tools dalam kategori ini"
+            echo ""
+            echo "  0) Kembali"
+            echo ""
+            read -p "  Pilihan: " choice
+            [[ "$choice" == "0" ]] && break
+            continue
+        fi
+        
+        # Tampilkan tools
+        local i=1
+        for tool in "${tools[@]}"; do
+            echo "  $i) $tool - ${TOOL_DESC[$tool]:-}"
+            ((i++))
+        done
+        echo "  a) Install SEMUA"
+        echo "  0) Kembali"
+        echo ""
+        read -p "  Pilih tool: " choice
+
+        if [[ "$choice" == "0" ]]; then
+            break
+        elif [[ "$choice" == "a" ]]; then
+            for tool in "${tools[@]}"; do
+                install_tool "$tool"
+            done
+        elif [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -le "${#tools[@]}" ]; then
+            install_tool "${tools[$((choice-1))]}"
+        fi
+    done
+}
+
+# ────────────────────────────────────────────────
+# Fungsi Menampilkan Menu Berkolom
+# ────────────────────────────────────────────────
+show_main_menu() {
+    show_banner
+    print_center "MAIN MENU"
+    echo ""
+    
+    # Mengurutkan key secara numerik
+    local keys=()
+    for k in "${!SUBMENUS[@]}"; do
+        keys+=("$k")
+    done
+    
+    # Sort keys numerically
+    IFS=$'\n' keys=($(sort -n <<<"${keys[*]}"))
+    unset IFS
+    
+    local total=${#keys[@]}
+    local cols=2
+    local rows=$(( (total + cols - 1) / cols ))
+    
+    # Menentukan lebar kolom
+    local max_len=0
+    for k in "${keys[@]}"; do
+        local text="$k) ${SUBMENUS[$k]}"
+        local len=${#text}
+        [[ $len -gt $max_len ]] && max_len=$len
+    done
+    local col_width=$((max_len + 4))
+    
+    # Menampilkan menu dalam 2 kolom
+    for (( i=0; i<rows; i++ )); do
+        local line=""
+        for (( j=0; j<cols; j++ )); do
+            local idx=$((i + j * rows))
+            if [[ $idx -lt $total ]]; then
+                local key="${keys[$idx]}"
+                local text="$key) ${SUBMENUS[$key]}"
+                printf -v padded "%-${col_width}s" "$text"
+                line+="$padded"
+            fi
+        done
+        echo -e "  $line"
+    done
+    
+    echo ""
+    echo "  0) Keluar"
+    echo ""
+}
+
+# ────────────────────────────────────────────────
+# Main
+# ────────────────────────────────────────────────
+
+# Load konfigurasi tools
+load_tools_config "$CONFIG_FILE"
+
+# Main loop
+while true; do
+    show_main_menu
+    read -p "  Masukkan pilihan: " sub_choice
+
+    if [[ "$sub_choice" == "0" ]]; then
+        break
+    elif [[ -n "${SUBMENUS[$sub_choice]:-}" ]]; then
+        show_submenu_tools "$sub_choice"
+    fi
+done
+
+if $something_installed; then
+    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+    log "✨ Instalasi selesai. Silakan cek menu LeakOS Anda."
+    log "Tools tersimpan di: $INSTALL_DIR"
+fi
